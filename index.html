@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TextGrid → Excel _Instance Converter</title>
+<style>
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    max-width: 880px; margin: 0 auto; padding: 24px 20px 60px;
+    color: #1d1d1f; line-height: 1.55; background: #fafafa;
+  }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sub { color: #666; font-size: 14px; margin-bottom: 18px; }
+  .step {
+    background: #fff; border: 1px solid #e0e0e0; border-radius: 10px;
+    padding: 14px 18px; margin-bottom: 14px;
+  }
+  .step h3 { margin: 0 0 8px; font-size: 15px; }
+  .step .hint { color: #777; font-size: 12.5px; margin-top: 4px; }
+  .usage {
+    background: #eef2f7; border: 1px solid #c5d2e0; border-radius: 8px;
+    padding: 12px 16px; font-size: 13px; margin-bottom: 20px; line-height: 1.65;
+  }
+  input[type=file], input[type=text] {
+    font-size: 13px; padding: 6px; border: 1px solid #ccc;
+    border-radius: 6px; width: 100%; box-sizing: border-box;
+  }
+  button {
+    font-size: 14px; padding: 9px 18px; border-radius: 8px;
+    border: none; cursor: pointer; font-weight: 600;
+  }
+  #convertBtn { background: #0071e3; color: #fff; }
+  #convertBtn:disabled { background: #b0b0b0; cursor: not-allowed; }
+  .outbtn { background: #e8e8ed; color: #1d1d1f; margin-right: 8px; }
+  #output { margin-top: 22px; }
+  .summary {
+    background: #e3f2fd; border: 1px solid #90caf9; border-radius: 8px;
+    padding: 10px 14px; font-size: 13.5px; margin-bottom: 12px;
+  }
+  .warnbox {
+    background: #fff8e1; border: 1px solid #ffe082; border-radius: 8px;
+    padding: 10px 14px; font-size: 13px; margin-bottom: 12px;
+  }
+  .errbox {
+    background: #ffebee; border: 1px solid #ef9a9a; border-radius: 8px;
+    padding: 10px 14px; font-size: 13px; margin-bottom: 12px;
+  }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 6px; }
+  th, td { border: 1px solid #ddd; padding: 4px 7px; text-align: left; }
+  th { background: #f0f0f0; }
+  td.blank { background: #fff3e0; }
+  .instruct {
+    background: #f3e5f5; border: 1px solid #ce93d8; border-radius: 8px;
+    padding: 10px 14px; font-size: 13px; margin: 12px 0;
+  }
+  code { background: #eee; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+
+<h1>TextGrid → Excel <code>_Instance</code> Converter</h1>
+<div class="sub">Cog Phase 0 annotation helper — converts your Praat PointTier events into rows for the Excel <code>_Instance</code> sheet.</div>
+
+<div class="usage">
+  <b>What this does</b> — your Praat <code>instances_A/B/C</code> PointTier events become rows for the Excel <code>_Instance</code> sheet, with Segment_ID filled in automatically so you don't copy them by hand.<br>
+  <b>What you get</b> — only the rows for <b>one sheet</b> (your <code>_Instance</code> sheet). This tool never creates or changes an Excel file; it just shows you rows to copy.<br>
+  <b>What to do with them</b> — paste the rows into <b>only</b> your <code>_Instance</code> sheet, at cell A2. Leave every other sheet alone — your QuickRatings and Segment ratings are <b>not</b> affected. The Excel you upload is only <b>read</b> (to look up Segment IDs), never modified.
+</div>
+
+<div class="step">
+  <h3>Step 1 — Select your <code>.TextGrid</code> file</h3>
+  <input type="file" id="tgFile" accept=".TextGrid,.textgrid">
+  <div class="hint">Must contain a PointTier named exactly <code>instances_A</code>, <code>instances_B</code>, or <code>instances_C</code>.</div>
+</div>
+
+<div class="step">
+  <h3>Step 2 — Select your master Excel file (<code>.xlsx</code>)</h3>
+  <input type="file" id="xlsxFile" accept=".xlsx">
+  <div class="hint">Used only to look up which Segment_ID each event falls into. <b>This file is never changed.</b></div>
+</div>
+
+<button id="convertBtn" disabled>Convert</button>
+
+<div id="output"></div>
+
+<script src="xlsx.full.min.js"></script>
+<script src="converter.js"></script>
+<script>
+(function () {
+  var tgText = null, segRows = null;
+  var tgFile = document.getElementById('tgFile');
+  var xlsxFile = document.getElementById('xlsxFile');
+  var convertBtn = document.getElementById('convertBtn');
+  var output = document.getElementById('output');
+  var lastResult = null;
+
+  function refreshBtn() {
+    convertBtn.disabled = !(tgText && segRows);
+  }
+
+  tgFile.addEventListener('change', function (e) {
+    var f = e.target.files[0];
+    if (!f) { tgText = null; refreshBtn(); return; }
+    var rd = new FileReader();
+    rd.onload = function () { tgText = rd.result; refreshBtn(); };
+    rd.onerror = function () { showError('Could not read the TextGrid file.'); };
+    rd.readAsText(f);
+  });
+
+  xlsxFile.addEventListener('change', function (e) {
+    var f = e.target.files[0];
+    if (!f) { segRows = null; refreshBtn(); return; }
+    var rd = new FileReader();
+    rd.onload = function () {
+      try {
+        var wb = XLSX.read(new Uint8Array(rd.result), { type: 'array' });
+        if (wb.SheetNames.indexOf('Segments') === -1) {
+          showError('The Excel file has no sheet named "Segments". Sheets found: ' + wb.SheetNames.join(', '));
+          segRows = null; refreshBtn(); return;
+        }
+        var ws = wb.Sheets['Segments'];
+        segRows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+        refreshBtn();
+      } catch (err) {
+        showError('Could not read the Excel file: ' + err.message);
+        segRows = null; refreshBtn();
+      }
+    };
+    rd.onerror = function () { showError('Could not read the Excel file.'); };
+    rd.readAsArrayBuffer(f);
+  });
+
+  convertBtn.addEventListener('click', function () {
+    output.innerHTML = '';
+    try {
+      var res = TGC.convert(tgText, segRows, {});
+      lastResult = res;
+      renderResult(res);
+    } catch (err) {
+      showError(err.message);
+    }
+  });
+
+  function showError(msg) {
+    output.innerHTML = '<div class="errbox">❌ <b>Error:</b> ' + escapeHtml(msg) + '</div>';
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function renderResult(res) {
+    var html = '';
+    html += '<div class="summary">✅ Found <b>' + res.nPoints + '</b> events in PointTier <code>' +
+      escapeHtml(res.tierName) + '</code> → these go into the <b>' + escapeHtml(res.sheetName) +
+      '</b> sheet. (' + res.nSegments + ' segments available for lookup.)</div>';
+
+    if (res.warnings.length) {
+      html += '<div class="warnbox">⚠️ <b>' + res.warnings.length + ' warning(s):</b><ul style="margin:6px 0">';
+      res.warnings.forEach(function (w) { html += '<li>' + escapeHtml(w) + '</li>'; });
+      html += '</ul></div>';
+    }
+
+    html += '<div class="instruct">📋 <b>What to do next:</b> Click <b>Copy table</b> below, then in your master Excel open the <b>' +
+      escapeHtml(res.sheetName) + '</b> sheet, click cell <b>A2</b>, and paste. ' +
+      'Rows with an orange Segment_ID cell fell outside all segments — check those manually.</div>';
+
+    html += '<button class="outbtn" id="copyBtn">Copy table (paste into Excel)</button>';
+    html += '<button class="outbtn" id="csvBtn">Download as CSV</button>';
+
+    // table
+    html += '<table><thead><tr>';
+    res.columns.forEach(function (c) { html += '<th>' + escapeHtml(c) + '</th>'; });
+    html += '</tr></thead><tbody>';
+    res.rows.forEach(function (r) {
+      html += '<tr>';
+      res.columns.forEach(function (c) {
+        var v = r[c] === undefined ? '' : r[c];
+        var cls = (c === 'Segment_ID' && v === '') ? ' class="blank"' : '';
+        html += '<td' + cls + '>' + escapeHtml(v) + '</td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+
+    output.innerHTML = html;
+    document.getElementById('copyBtn').addEventListener('click', function () { copyTable(res); });
+    document.getElementById('csvBtn').addEventListener('click', function () { downloadCsv(res); });
+  }
+
+  function rowsToMatrix(res) {
+    return res.rows.map(function (r) {
+      return res.columns.map(function (c) { return r[c] === undefined ? '' : String(r[c]); });
+    });
+  }
+
+  function copyTable(res) {
+    // TSV — pastes cleanly into Excel. No header row (intern pastes at A2 under existing headers).
+    var tsv = rowsToMatrix(res).map(function (row) {
+      return row.map(function (v) { return v.replace(/\t/g, ' ').replace(/\n/g, ' '); }).join('\t');
+    }).join('\n');
+    navigator.clipboard.writeText(tsv).then(function () {
+      var b = document.getElementById('copyBtn');
+      b.textContent = '✓ Copied — paste at cell A2';
+      setTimeout(function () { b.textContent = 'Copy table (paste into Excel)'; }, 2500);
+    }, function () {
+      alert('Copy failed — your browser blocked clipboard access. Use "Download as CSV" instead.');
+    });
+  }
+
+  function downloadCsv(res) {
+    function esc(v) {
+      v = String(v);
+      if (/[",\n]/.test(v)) return '"' + v.replace(/"/g, '""') + '"';
+      return v;
+    }
+    var lines = [res.columns.map(esc).join(',')];
+    rowsToMatrix(res).forEach(function (row) { lines.push(row.map(esc).join(',')); });
+    var blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = res.sheetName + '_rows.csv';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  }
+})();
+</script>
+</body>
+</html>

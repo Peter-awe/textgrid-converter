@@ -1,0 +1,5 @@
+# clinical-data-derived test files — never commit to a public repo
+test_*
+
+# OS / editor cruft
+.DS_Store
